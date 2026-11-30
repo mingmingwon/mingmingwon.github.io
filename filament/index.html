@@ -98,6 +98,27 @@ output{font-variant-numeric:tabular-nums}.tension-title h2{margin:0}.meter{displ
 
 #adultMode {flex:none}
 #adultMode[aria-pressed=true] {background:#eff0e5;color:#304039}
+#challengeToggle {pointer-events:auto}
+.challenge {
+ position:absolute;top:max(76px,calc(env(safe-area-inset-top) + 60px));right:max(var(--space),env(safe-area-inset-right));
+ width:min(340px,calc(100% - 32px));padding:12px;border:1px solid #d1e1db60;border-radius:12px;
+ background:#203334e8;color:#f4f2e8;font-size:13px;pointer-events:none
+}
+.immersive .challenge {display:none}
+.challenge header,.challenge footer {display:flex;justify-content:space-between;align-items:center;gap:8px}
+.challenge header output,.challenge-score {font-variant-numeric:tabular-nums}
+.challenge-track {position:relative;height:10px;margin:9px 0 5px;border-radius:6px;background:#f4f2e824}
+.challenge-zone,.challenge-needle {position:absolute;height:100%}
+.challenge-zone {left:var(--target-min,85%);right:calc(100% - var(--target-max,95%));background:#91c9ab}
+.challenge-needle {left:clamp(2px,var(--load,0%),calc(100% - 2px));width:3px;transform:translateX(-50%);background:#fff;border-radius:2px}
+.challenge[data-phase=danger] .challenge-needle {background:#ff9a83}
+.challenge progress {display:block;width:100%;height:5px;accent-color:#91c9ab}
+.challenge p {margin:6px 0;min-height:1.4em}
+.challenge footer {margin-top:8px}
+.challenge footer button {pointer-events:auto;border:1px solid #d1e1db66;border-radius:7px;padding:5px 9px;color:inherit}
+.challenge footer button:disabled {opacity:.55;cursor:default}
+.challenge-score {display:flex;gap:10px;flex-wrap:wrap}
+@media(max-width:800px){.challenge{right:auto;left:50%;transform:translateX(-50%)}}
 </style></head>
 <body>
 <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -115,7 +136,16 @@ output{font-variant-numeric:tabular-nums}.tension-title h2{margin:0}.meter{displ
 <main><section id="stage" class="stage" aria-label="互动场景">
 <canvas id="scene" tabindex="0" aria-label="拖动丝袜或裙摆，滑动背景旋转。按住空格配合方向键拉伸。"></canvas>
 <header class="topbar"><div class="brand">织物实验室</div><nav aria-label="帮助">
+<button id="challengeToggle" class="action" type="button" aria-expanded="false" aria-controls="challenge">挑战</button>
 <button id="help" class="round" aria-label="操作指南" title="操作指南"><svg><use href="#helpIcon"/></svg></button></nav></header>
+<section id="challenge" class="challenge" aria-label="临界张力挑战" hidden>
+ <header><strong>临界张力挑战</strong><output id="challengeLoad">0%</output></header>
+ <div class="challenge-track" aria-hidden="true"><i class="challenge-zone"></i><i class="challenge-needle"></i></div>
+ <progress id="challengeHold" max="3" value="0" aria-label="保持张力进度"></progress>
+ <p id="challengeStatus" role="status">把张力保持在绿色区间 3 秒。收手结算前拉破，连击和待结算分会清零。</p>
+ <div class="challenge-score"><span id="challengeRound">第 1 轮 · ×1</span><span id="challengeStake">待结算 0 分</span><span id="challengeBest">最高 0 分</span></div>
+ <footer><button type="button" id="challengeStart">开始挑战</button><button type="button" id="challengeCash" hidden>收手结算</button></footer>
+</section>
 <audio id="musicPlayer" data-src="./audio.mp3" preload="none" loop hidden></audio>
 <div class="grab-hint" id="grabHint"><span></span><i></i><b>捏住并拖动</b></div>
 <div class="dock"><button id="materials" aria-expanded="false" aria-haspopup="dialog" aria-controls="materialPanel"><canvas class="chip" width="64" height="68" aria-hidden="true"></canvas><span><small>材质</small><b id="activeFabric">墨黑 · 20 D</b></span><svg viewBox="0 0 24 24"><path d="m7 14 5-5 5 5"/></svg></button>
@@ -5102,6 +5132,12 @@ function acrossSaddle(section,f){
 }
 const saddleColumns=16,saddleIntervals=legColumns/4,saddleSides=saddleEndRow-saddleStartRow;
 const saddleRows=saddleIntervals+2*saddleSides;
+function orientSaddle(geometry){
+ // Along this chart increasing v runs from the front towards the underside.
+ const indices=geometry.index.array;
+ for(let i=0;i<indices.length;i+=3){const b=indices[i+1];indices[i+1]=indices[i+2];indices[i+2]=b;}
+ geometry.computeVertexNormals();
+}
 const pelvicSaddle=(()=>{
  const sections=[];
  for(let j=saddleEndRow;j>saddleStartRow;j--){
@@ -5118,13 +5154,131 @@ const pelvicSaddle=(()=>{
   const s=sections[Math.round(v*(sections.length-1))],p=s.a.clone().lerp(s.b,u),h=acrossSaddle(s,u);
   p.y+=s.ny*h;p.z+=s.nz*h;return p;
  });
- // Along this chart increasing v runs from the front towards the underside.
- const idx=g.index.array;
- for(let k=0;k<idx.length;k+=3){const i=idx[k+1];idx[k+1]=idx[k+2];idx[k+2]=i;}
- g.computeVertexNormals();
+ orientSaddle(g);
  return new THREE.Mesh(g,yoke.material);
 })();
 body.add(pelvicSaddle);
+
+const pelvicDetail=(()=>{
+ const {position,normal}=pelvicSaddle.geometry.attributes;
+ const stride=saddleColumns+1;
+ const cornerA=new THREE.Vector3(),cornerB=new THREE.Vector3(),cornerC=new THREE.Vector3();
+ const point=new THREE.Vector3(),outward=new THREE.Vector3();
+ function sample(attribute,a,b,c,weightB,weightC,result){
+  return result.copy(cornerA.fromBufferAttribute(attribute,a)).multiplyScalar(1-weightB-weightC)
+   .addScaledVector(cornerB.fromBufferAttribute(attribute,b),weightB)
+   .addScaledVector(cornerC.fromBufferAttribute(attribute,c),weightC);
+ }
+ // Subdivide the original triangles so the replacement surface shares the same boundary.
+ const geometry=grid(saddleColumns*3,saddleRows*3,(u,v)=>{
+  const column=Math.min(saddleColumns-1,Math.floor(u*saddleColumns));
+  const row=Math.min(saddleRows-1,Math.floor(v*saddleRows));
+  const a=row*stride+column,xFraction=u*saddleColumns-column,yFraction=v*saddleRows-row;
+  const lower=xFraction>=yFraction,b=a+(lower?1:stride),c=a+stride+1;
+  const across=Math.abs(xFraction-yFraction),diagonal=Math.min(xFraction,yFraction);
+  sample(position,a,b,c,across,diagonal,point);
+  sample(normal,a,b,c,across,diagonal,outward).normalize();
+  const {x,y,z}=point;
+  const blend=smooth(3.194,3.221,y)*(1-smooth(3.309,3.354,y))*smooth(.065,.19,z);
+  const edge=(4*u*(1-u))**2;
+  const center=.002*gauss(y,3.277,.046)-.0015;
+  const spread=.016+.009*gauss(y,3.278,.036);
+  const left=gauss(x,center-spread,.015),right=gauss(x,center+spread*.91,.014);
+  const inner=gauss(Math.abs(x-center),spread*.42,.007)*gauss(y,3.265,.036);
+  const crease=gauss(x,center,.008)*gauss(y,3.265,.047);
+  const outer=gauss(x,center,.075)*gauss(y,3.314,.034);
+  const relief=.021*left+.018*right+.008*inner-.013*crease+.007*outer;
+  return point.addScaledVector(outward,blend*edge*relief);
+ });
+ orientSaddle(geometry);
+ const shader=yoke.material.fragmentShader.replace('SkinLayer skin=pelvicSkin(N);',`SkinLayer skin=pelvicSkin(N);
+  float fade=smoothstep(3.194,3.221,vLocal.y)*(1.-smoothstep(3.309,3.354,vLocal.y))*smoothstep(.065,.19,vLocal.z);
+  float edge=4.*vUv.x*(1.-vUv.x);
+  float center=.002*bell(vLocal.y,3.277,.046)-.0015;
+  float warmth=fade*edge*edge*bell(vLocal.x,center,.030)*bell(vLocal.y,3.272,.058);
+  float fold=fade*edge*edge*bell(vLocal.x,center,.009)*bell(vLocal.y,3.265,.047);
+  float fineGrain=noise(vLocal.xy*vec2(340.,260.))-.5;
+  skin.color=mix(skin.color,skin.color*vec3(.96,.76,.73),warmth*.46);
+  skin.color*=1.-.10*fold+.028*fineGrain*warmth;
+  skin.roughness=mix(skin.roughness,.46+.035*fineGrain,warmth*.48);`);
+ const mesh=new THREE.Mesh(geometry,surfaceMaterial(shader,yoke.material.uniforms));
+ mesh.visible=false;body.add(mesh);return mesh;
+})();
+
+const pelvicHair=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide}));
+pelvicHair.visible=false;body.add(pelvicHair);
+const hairProfiles=[
+ {width:.13,height:.108,span:t=>.28+.72*t},
+ {width:.10,height:.106,span:t=>Math.sqrt(4*t*(1-t))},
+ {width:.063,height:.113,span:t=>.38+.56*Math.sin(Math.PI*t)},
+ null
+];
+let hairProfile=-1,hairNeedsUpdate=false,hairSurface;
+function randomizePelvicHair(){
+ const count=hairProfiles.length;
+ hairProfile=hairProfile<0?Math.floor(Math.random()*count):(hairProfile+1+Math.floor(Math.random()*(count-1)))%count;
+ hairNeedsUpdate=hairProfiles[hairProfile]!==null;
+}
+function hairRootTriangles(){
+ const triangles=[];
+ for(const mesh of [pelvicDetail,...legs.map(leg=>leg.skin)]){
+  const {index,attributes:{position}}=mesh.geometry;
+  for(let i=0;i<index.count;i+=3){
+   const ids=[index.getX(i),index.getX(i+1),index.getX(i+2)];
+   if(ids.every(id=>position.getY(id)<3.29)||ids.every(id=>position.getY(id)>3.57)||
+      ids.every(id=>position.getX(id)<-.16)||ids.every(id=>position.getX(id)>.16)||
+      ids.some(id=>position.getZ(id)<.18))continue;
+   const [a,b,c]=ids.map(id=>new THREE.Vector3().fromBufferAttribute(position,id));
+   const ab=b.sub(a),ac=c.sub(a),area=ab.x*ac.y-ab.y*ac.x;
+   if(area>1e-7)triangles.push({a,ab,ac,area,normal:ab.clone().cross(ac).normalize()});
+  }
+ }
+ return triangles;
+}
+function hairRoot(x,y){
+ let nearest=null;
+ for(const {a,ab,ac,area,normal} of hairSurface){
+  const dx=x-a.x,dy=y-a.y,u=(dx*ac.y-dy*ac.x)/area,v=(ab.x*dy-ab.y*dx)/area;
+  if(u<0||v<0||u+v>1)continue;
+  const z=a.z+u*ab.z+v*ac.z;
+  if(!nearest||z>nearest.z)nearest={z,normal};
+ }
+ return nearest;
+}
+function rebuildPelvicHair(){
+ hairSurface??=hairRootTriangles();
+ const {width,height,span}=hairProfiles[hairProfile];
+ const positions=[],colors=[],indices=[];
+ const segments=6,count=Math.round(130+1000*width);
+ const rootColor=new THREE.Color(0x35261f),tipColor=new THREE.Color(0x725547);
+ const lean=(Math.random()-.5)*.32;
+ for(let i=0;i<count;i++){
+  const t=Math.random(),side=Math.random()*2-1;
+  const edge=span(t)*(.87+.09*Math.sin(t*15)+Math.random()*.12);
+  const x=side*width*edge+lean*(t-.5)*.077,y=3.421+(t*2-1)*height;
+  const root=hairRoot(x,y);if(!root)continue;
+  const {z,normal}=root,origin=new THREE.Vector3(x,y,z).addScaledVector(normal,.0006);
+  const length=(.016+Math.random()*.026)*(.72+.28*(1-Math.abs(side)));
+  const curl=.003+Math.random()*.009,phase=Math.random()*TAU,thickness=.0006+Math.random()*.00045;
+  const along=new THREE.Vector3(side*.34+lean,-1,0);along.addScaledVector(normal,-along.dot(normal)).normalize();
+  const across=normal.clone().cross(along);
+  const tint=.18+Math.random()*.38,offset=positions.length/3;
+  for(let j=0;j<=segments;j++){
+   const f=j/segments,bend=curl*f*Math.sin(phase+f*5);
+   const center=origin.clone().addScaledVector(along,length*f).addScaledVector(across,bend)
+    .addScaledVector(normal,.014*Math.sin(f*Math.PI*.71));
+   const half=thickness*(.94-.87*f);
+   positions.push(...center.clone().addScaledVector(across,-half).toArray(),...center.addScaledVector(across,half).toArray());
+   const color=rootColor.clone().lerp(tipColor,tint+f*.25);
+   colors.push(color.r,color.g,color.b,color.r,color.g,color.b);
+   if(j){const a=offset+2*(j-1);indices.push(a,a+1,a+2,a+1,a+3,a+2);}
+  }
+ }
+ const geometry=new THREE.BufferGeometry();
+ geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+ geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));geometry.setIndex(indices);
+ pelvicHair.geometry.dispose();pelvicHair.geometry=geometry;hairNeedsUpdate=false;
+}
 
 // Sew an opaque fitted brief from the two hip panels, centre joins and a curved gusset.
 // Its lowest binding sits above the reflex joint weights. Both sides sample the same
@@ -5418,7 +5572,10 @@ function pullBriefs(delta){
  const length=delta.length();tension=Math.min(1,length/.55);
  delta.addScaledVector(briefsNormal,-Math.min(.20,length*.45)).applyQuaternion(body.quaternion.clone().invert());
  shapeBriefs(delta);clothSound.drag(delta,tension);
- if(tension>=1){modalBriefs.visible=false;lastTear='briefs';clothSound.tear();releaseBriefs();toast('内裤已撕脱');}
+ if(tension>=1){
+  modalBriefs.visible=false;lastTear='briefs';randomizePelvicHair();
+  clothSound.tear();releaseBriefs();toast('内裤已撕脱');
+ }
 }
 function releaseBriefs(){
  if(!briefsPull)return;
@@ -6290,6 +6447,16 @@ const clothSound=(()=>{
   }
  }
  function tear(){pulse(16);stopStroke();play('rip',.25,1.12,6500);}
+ function cue(frequency){
+  pulse(frequency<400?14:7);
+  if(!enabled.checked||ctx?.state!=='running'||document.hidden)return;
+  const tone=ctx.createOscillator(),gain=ctx.createGain(),now=ctx.currentTime;
+  tone.frequency.value=frequency;gain.gain.setValueAtTime(.001,now);
+  gain.gain.exponentialRampToValueAtTime(.13,now+.018);
+  gain.gain.exponentialRampToValueAtTime(.001,now+.13);
+  tone.connect(gain);gain.connect(output);tone.start(now);tone.stop(now+.14);
+  tone.onended=()=>{tone.disconnect();gain.disconnect();};
+ }
  function contact(lift,speed){
   stopStroke();
   const strength=Math.min(1,.72*lift+.28*Math.min(1,speed));
@@ -6299,7 +6466,7 @@ const clothSound=(()=>{
   if(enabled.checked)begin();
   if(output)output.gain.setTargetAtTime(enabled.checked ? interactionGain : 0,ctx.currentTime,.008);
  });
- return {begin,drag,tear,contact,stopStroke};
+ return {begin,drag,tear,cue,contact,stopStroke};
 })();
 ;'use strict';
 const $=s=>document.querySelector(s);
@@ -6384,7 +6551,7 @@ window.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&!zoomPanel.hidden){setZoomPanel(false);zoomButton.focus();}
 });
 const inspectRay=new THREE.Raycaster(),inspectPlane=new THREE.Plane(),screenRight=new THREE.Vector3(),screenUp=new THREE.Vector3();
-const inspectables=[upperBody,yoke,pelvicSaddle,waistband,skirt,hemFacing,modalBriefs,...clothMeshes];
+const inspectables=[upperBody,yoke,pelvicSaddle,pelvicDetail,waistband,skirt,hemFacing,modalBriefs,...clothMeshes];
 function zoomAnchor(x,y){
  const r=canvas.getBoundingClientRect(),ndc=new THREE.Vector2((x-r.left)*2/r.width-1,1-(y-r.top)*2/r.height);
  inspectRay.setFromCamera(ndc,camera);
@@ -6512,6 +6679,102 @@ function showTension(value){
  $('#strain').textContent=pct+'%';
  Array.from(meter.children).forEach((el,i)=>el.className=(i+.5)/24<=pct/100?(pct>82?'hot':'on'):'');
 }
+const challengeUI={
+ panel:$('#challenge'),toggle:$('#challengeToggle'),start:$('#challengeStart'),cash:$('#challengeCash'),
+ load:$('#challengeLoad'),hold:$('#challengeHold'),status:$('#challengeStatus'),round:$('#challengeRound'),
+ stake:$('#challengeStake'),best:$('#challengeBest')
+};
+const challengeBestKey='filament-tension-best';
+let tensionBest=0;
+try{tensionBest=Math.max(0,Number(localStorage.getItem(challengeBestKey))||0);}catch{}
+const challenge={active:false,round:1,stake:0,hold:0,holdSince:null,waiting:false,grab:null,phase:'idle',load:0};
+function challengeTarget(){return [Math.min(91,84+challenge.round),Math.max(94,96-challenge.round)];}
+function syncChallenge(){
+ const [min,max]=challengeTarget();
+ challengeUI.panel.style.setProperty('--target-min',min+'%');
+ challengeUI.panel.style.setProperty('--target-max',max+'%');
+ challengeUI.round.textContent=`第 ${challenge.round} 轮 · ×${challenge.round}`;
+ challengeUI.stake.textContent=`待结算 ${challenge.stake} 分`;
+ challengeUI.best.textContent=`最高 ${tensionBest} 分`;
+ challengeUI.start.textContent=challenge.active?'结束本局':'开始挑战';
+ challengeUI.cash.hidden=!challenge.active;
+ challengeUI.cash.disabled=challenge.stake===0;
+}
+function challengePhase(phase,message,frequency){
+ if(challenge.phase===phase)return;
+ challenge.phase=phase;
+ challengeUI.panel.dataset.phase=phase;challengeUI.status.textContent=message;
+ if(frequency)clothSound.cue(frequency);
+}
+function showChallengeLoad(load){
+ const percent=Math.round(clamp(load,0,1)*100);
+ if(percent!==challenge.load){
+  challenge.load=percent;challengeUI.load.textContent=percent+'%';
+  challengeUI.panel.style.setProperty('--load',percent+'%');
+ }
+ challengeUI.hold.value=challenge.hold;
+}
+function resetChallenge(active){
+ Object.assign(challenge,{active,round:1,stake:0,hold:0,holdSince:null,waiting:false,grab:null});
+ showChallengeLoad(0);syncChallenge();
+}
+function endChallenge(cashOut){
+ const score=cashOut?challenge.stake:0;
+ if(score>tensionBest){
+  tensionBest=score;
+  try{localStorage.setItem(challengeBestKey,String(tensionBest));}catch{}
+ }
+ resetChallenge(false);
+ challengePhase('ended',cashOut?`本局结算 ${score} 分。`:'本局已结束。');
+}
+onTap(challengeUI.toggle,()=>{
+ const open=challengeUI.panel.hidden;
+ if(!open&&challenge.active)endChallenge(false);
+ challengeUI.panel.hidden=!open;
+ challengeUI.toggle.setAttribute('aria-expanded',String(open));
+});
+onTap(challengeUI.start,()=>{
+ if(challenge.active){endChallenge(false);return;}
+ resetChallenge(true);
+ challengePhase('ready','捏住丝袜，拉到 85%–95%，连续保持 3 秒。');
+ canvas.focus({preventScroll:true});
+});
+onTap(challengeUI.cash,()=>{if(challenge.active&&challenge.stake)endChallenge(true);});
+syncChallenge();
+function challengeTear(){
+ if(!challenge.active)return;
+ // The tear clears this combo. A new grab can start a fresh one in the same run.
+ resetChallenge(true);
+ challengePhase('torn','织物断裂，连击和待结算分已清零。重新抓住织物继续。');
+}
+function tickChallenge(now=performance.now()){
+ if(!challenge.active)return;
+ const held=grab?.held&&!grab.pinned?grab:null,load=held?tension:0;
+ if(challenge.grab!==held){challenge.grab=held;challenge.hold=0;challenge.holdSince=null;}
+ if(challenge.waiting&&load<.72){challenge.waiting=false;challenge.hold=0;}
+ const [min,max]=challengeTarget(),inside=load>=min/100&&load<=max/100;
+ if(challenge.waiting){
+  if(load>.96)challengePhase('danger','快断了，往回松一点。',300);
+  else challengePhase('scored',`得分！回到 72% 以下后，可继续挑战 ${min}%–${max}%。`);
+ }else if(inside){
+  challengePhase('hold','保持张力，直到进度条填满。',520);
+  challenge.holdSince??=now;
+  challenge.hold=Math.min(challengeUI.hold.max,(now-challenge.holdSince)/1000);
+  if(challenge.hold===challengeUI.hold.max){
+   challenge.stake+=100*challenge.round;challenge.round++;challenge.waiting=true;challenge.holdSince=null;syncChallenge();
+   const [nextMin,nextMax]=challengeTarget();
+   challengePhase('scored',`得分！回到 72% 以下后，可继续挑战 ${nextMin}%–${nextMax}%。`,750);
+  }
+ }else{
+  challenge.hold=0;challenge.holdSince=null;
+  if(load>.96)challengePhase('danger','快断了，往回松一点。',300);
+  else if(held||challenge.phase!=='torn')challengePhase('ready',`把张力拉到 ${min}%–${max}%，连续保持 3 秒。`);
+ }
+ showChallengeLoad(load);
+}
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){challenge.hold=0;challenge.holdSince=null;}
+});
 function updateRay(e){
  const rect=canvas.getBoundingClientRect();screenPoint.set((e.clientX-rect.left)/rect.width*2-1,1-(e.clientY-rect.top)/rect.height*2);
  ray.setFromCamera(screenPoint,camera);
@@ -6694,7 +6957,7 @@ function beginGrab(leg,uv,point,face){
  const contact=body.worldToLocal(point.clone()),triangle=[face.a,face.b,face.c];
  const corners=triangle.map(id=>new THREE.Vector3().fromBufferAttribute(leg.cloth.geometry.attributes.position,id));
  const bary=new THREE.Vector3();THREE.Triangle.getBarycoord(contact,...corners,bary);
- parkPatch();
+ parkPatch();tension=0;
  interacted=true;hint.classList.add('gone');clothSound.begin();
  const patch=contact.y>2.72?risePatch(leg,triangle,bary,contact):legPatch(leg,uv);
  grab={...patch,leg,triangle,bary,uv:uv.clone(),worldAnchor:point.clone(),origin:contact,target:new THREE.Vector3(),held:true,age:0};
@@ -6824,7 +7087,8 @@ function targetFromVector(delta){
  const depth=.016+Math.min(.40,length*.57);
  grab.target.copy(delta).addScaledVector(planeNormal,-depth).applyQuaternion(body.quaternion.clone().invert());
  tension=length/limit;clothSound.drag(grab.target,tension);
- if(tension>=1){clothSound.tear();reflex.side=grab.leg.side;reflex.pulse=.19;tear(grab.leg,grab.uv,delta,grab);release(true);}
+ if(tension>=1){clothSound.tear();reflex.side=grab.leg.side;reflex.pulse=.19;tear(grab.leg,grab.uv,delta,grab);challengeTear();release(true);}
+ else tickChallenge();
 }
 canvas.addEventListener('pointermove',e=>{
  if(briefsPull?.pointerId===e.pointerId){
@@ -7487,6 +7751,12 @@ function animate(ms){
  }
  poseHand(dt);poseSecondHand();
  showTension(tension);
+ tickChallenge();
+ const revealed=adultMode&&skirtLifted()&&!modalBriefs.visible;
+ if(revealed&&hairNeedsUpdate)rebuildPelvicHair();
+ pelvicDetail.visible=revealed;
+ pelvicHair.visible=revealed&&Boolean(hairProfiles[hairProfile]);
+ pelvicSaddle.visible=!revealed;
  silkLightPhase.value=reduced?0:(ms*.00068)%TAU;
  yarnShadows();
  renderer.render(scene,camera);
